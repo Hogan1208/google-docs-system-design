@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>mini-Docs · cluster dashboard</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛰️</text></svg>" />
+<link rel="stylesheet" href="ui.css" />
+<style>
+  main { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; padding: 10px 14px 14px; }
+  .c4 { grid-column: span 4; } .c5 { grid-column: span 5; } .c6 { grid-column: span 6; } .c7 { grid-column: span 7; } .c8 { grid-column: span 8; } .c12 { grid-column: span 12; }
+  @media (max-width: 1100px) { .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; } }
+  .nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+  .node { border: 1px solid var(--border); border-radius: 9px; padding: 8px; background: var(--bg2); }
+  .node.dead { border-color: #7f1d1d; background: #1c0d12; opacity: .8; }
+  .node.paused { border-color: #713f12; background: #1f1a08; }
+  .node.suspect { border-style: dashed; }
+  .node h3 { margin: 0 0 4px; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  .node .meta { font-size: 11px; color: var(--muted); }
+  .node .docs { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .node .docs span { font: 10.5px var(--mono); background: var(--panel2); border: 1px solid var(--border); border-radius: 5px; padding: 0 4px; }
+  .node .btns { display: flex; gap: 4px; margin-top: 6px; }
+  .node .btns button { padding: 2px 7px; font-size: 11px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .kpi { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+  .kpi b { display: block; font-size: 17px; }
+  .kpi span { font-size: 11px; color: var(--muted); }
+  .scroll { max-height: 270px; overflow: auto; }
+  #db-log { height: 270px; }
+  #db-chart { width: 100%; height: 150px; display: block; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+  .row label { color: var(--muted); font-size: 12px; }
+  textarea.sql { width: 100%; height: 64px; font-family: var(--mono); font-size: 12px; resize: vertical; }
+  #db-sql-out { max-height: 260px; overflow: auto; margin-top: 6px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--panel2); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .bar.low i { background: var(--warn); }
+  svg text { font: 10px var(--mono); fill: var(--muted); }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>🛰️ mini-Docs cluster</h1>
+  <span class="pill" id="db-conn"><span class="dot" id="db-dot"></span><span id="db-conn-text">connecting…</span></span>
+  <span class="pill">uptime <b id="db-uptime">—</b></span>
+  <span class="pill">sessions <b id="db-sessions">0</b></span>
+  <span class="pill">ops/s <b id="db-ops">0</b></span>
+  <span class="pill">commit p50/p99 <b id="db-p">—</b></span>
+  <span class="pill" id="db-chaos-pill">chaos <b id="db-chaos">off</b></span>
+  <span class="spacer"></span>
+  <a class="btn" href="editor.html?doc=doc-welcome&user=alice" target="_blank" rel="noopener">Open editor ↗</a>
+  <a class="btn" href="../#/live-system-lab" target="_blank" rel="noopener">Course ↗</a>
+</header>
+<main>
+  <div class="panel c8">
+    <h2>Collab nodes (in-process, each a "server" with its own memory) <span class="sp"></span><button id="db-revive" class="good">♻️ Revive dead</button></h2>
+    <div class="nodes" id="db-nodes"></div>
+  </div>
+  <div class="panel c4">
+    <h2>Consistent-hash ring (64 vnodes/node)</h2>
+    <svg id="db-ring" viewBox="0 0 220 220" width="100%" height="220"></svg>
+  </div>
+
+  <div class="panel c6">
+    <h2>Ownership registry — leases + epochs (fencing tokens)</h2>
+    <div class="scroll"><table class="t" id="db-owners"><thead><tr><th>doc</th><th>owner</th><th>epoch</th><th>lease left</th><th>ring preference</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div class="panel c6">
+    <h2>Documents (head_rev, snapshot_rev, owner_epoch from SQLite)</h2>
+    <div class="scroll"><table class="t" id="db-docs"><thead><tr><th>doc</th><th>head</th><th>snap</th><th>epoch</th><th>owner</th><th>ops/s</th><th>editors</th><th>replay check</th><th></th></tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <div class="panel c7">
+    <h2>Op log tail (rows as they are INSERTed into doc_operations) <span class="sp"></span><span class="small muted" id="db-tail-n"></span></h2>
+    <div class="scroll"><table class="t" id="db-tail"><thead><tr><th>doc</th><th>rev</th><th>client · seq</th><th>op</th><th>node@epoch</th><th>xf</th><th>ms</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div class="panel c5">
+    <h2>Commit latency (validate → transform → fenced INSERT), per second</h2>
+    <canvas id="db-chart" width="600" height="150"></canvas>
+    <div class="kpis" style="margin-top:8px">
+      <div class="kpi"><b id="db-k-ops">0</b><span>ops committed</span></div>
+      <div class="kpi"><b id="db-k-fenced">0</b><span>fenced writes</span></div>
+      <div class="kpi"><b id="db-k-dedupe">0</b><span>dedupes (retries)</span></div>
+      <div class="kpi"><b id="db-k-snap">0</b><span>snapshots</span></div>
+    </div>
+  </div>
+
+  <div class="panel c7">
+    <h2>Events <span class="sp"></span><select id="db-filter"><option value="">all kinds</option><option>lease</option><option>load</option><option>expire</option><option>fenced</option><option>reconnect</option><option>snapshot</option><option>chaos</option><option>dedupe</option><option>err</option><option>s0</option><option>bot</option></select></h2>
+    <div class="log" id="db-log"></div>
+  </div>
+  <div class="panel c5">
+    <h2>Chaos &amp; load</h2>
+    <div class="row"><label>target doc</label><select id="db-doc"></select>
+      <button class="danger" id="db-kill">💥 Kill its owner</button>
+      <button class="danger" id="db-pause">⏸ Pause owner</button><input type="number" id="db-pause-s" value="8" min="1" max="60" style="width:52px" /><label>s</label></div>
+    <div class="row"><label>DB write latency</label><input type="range" id="db-dblat" min="0" max="1000" step="25" value="0" /><b id="db-dblat-v" class="mono">0 ms</b></div>
+    <div class="row"><label>drop acks</label><input type="range" id="db-drop" min="0" max="0.6" step="0.05" value="0" /><b id="db-drop-v" class="mono">0 %</b></div>
+    <div class="row"><button class="good" id="db-restore">🧯 Restore everything</button></div>
+    <hr style="border:0;border-top:1px solid var(--border)" />
+    <div class="row"><label>bots</label><input type="number" id="db-bot-n" value="3" min="1" max="20" style="width:52px" />
+      <label>chars/s each</label><input type="number" id="db-bot-cps" value="6" min="1" max="40" style="width:52px" />
+      <label>latency</label><input type="number" id="db-bot-lat" value="60" min="0" max="2000" style="width:62px" /><label>ms</label></div>
+    <div class="row"><button class="primary" id="db-bot-start">🤖 Start bots on doc</button><button id="db-bot-stop">Stop all bots</button><span class="small muted" id="db-bot-sum"></span></div>
+    <div class="scroll" style="max-height:120px"><table class="t" id="db-bots"><thead><tr><th>bot</th><th>doc</th><th>state</th><th>rev</th><th>node</th><th>ack p50</th><th>verdict</th></tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <div class="panel c12">
+    <h2>Read-only SQL console (a second SQLite connection opened read-only; SELECT only, 200-row cap) <span class="sp"></span><span class="small muted" id="db-size"></span></h2>
+    <div class="row"><select id="db-preset"></select><button class="primary" id="db-run">▶ Run</button><span class="small muted" id="db-sql-msg"></span><span class="spacer"></span><span class="small muted mono" id="db-counts"></span></div>
+    <textarea class="sql" id="db-sql" spellcheck="false"></textarea>
+    <div id="db-sql-out"></div>
+  </div>
+</main>
+<script src="dashboard.js"></script>
+</body>
+</html>
